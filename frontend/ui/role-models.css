@@ -1,0 +1,10 @@
+.role-model-picker{margin:16px 0;padding:15px;border:1px solid #ddcddd;border-radius:14px;text-align:left}
+.role-model-picker summary{cursor:pointer;font-weight:650}
+.role-model-picker p{font-size:.85rem;line-height:1.6}
+.role-model-picker label{display:grid;grid-template-columns:minmax(64px,.6fr) minmax(0,1.4fr);align-items:center;gap:10px;margin:8px 0}
+.role-model-picker select{width:100%;min-width:0;padding:7px;border-radius:8px}
+.role-model-picker a{display:inline-block;margin-top:8px}
+.sage-model-picker{margin:12px 0}
+.sage-model-picker label{display:grid;gap:6px}
+.sage-model-picker select{width:100%;min-width:0;padding:8px;border-radius:8px}
+.thinker-box .sage-model-picker label,.thinker-box .sage-model-picker select{display:grid}

@@ -6,10 +6,14 @@ import hashlib
 import time
 import json
 import logging
+import secrets
+import httpx
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -18,6 +22,9 @@ from .config import Settings
 from .content import CATEGORIES
 from .engine import Busy, Services
 from .quality import similarity
+from .user_models import UserModel
+from .llm import KNOWN, LLMError
+from .util import new_id, extract_json
 
 log = logging.getLogger("perspectives.api")
 
@@ -32,7 +39,16 @@ class CustomPersonaIn(BaseModel):
     corpus_ids: list[str] = Field(default_factory=list, max_length=3)
 
 
+class ModelConnectionIn(BaseModel):
+    provider: str = Field(max_length=40)
+    model: str = Field(min_length=1, max_length=160)
+    api_key: str = Field(min_length=1, max_length=512, repr=False)
+
+
 class SessionIn(BaseModel):
+    use_personal_model: bool = False
+    default_model_connection: str | None = Field(default=None, max_length=40)
+    role_models: dict[str, str] = Field(default_factory=dict, max_length=20)
     dilemma: str = Field(default="", max_length=1500)
     leaning: str = Field(default="", max_length=300)
     reasons: list[str] = Field(default_factory=list, max_length=8)
@@ -51,6 +67,11 @@ class SessionIn(BaseModel):
 
 
 class QuickIn(BaseModel):
+    use_personal_model: bool = False
+    default_model_connection: str | None = Field(default=None, max_length=40)
+    role_models: dict[str, str] = Field(default_factory=dict, max_length=20)
+    team: list[str] = Field(default_factory=list, max_length=4)
+    sage: str | None = Field(default=None, max_length=40)
     preset_id: str
     mbti: str | None = Field(default=None, max_length=4)
     user_id: str | None = Field(default=None, max_length=64)
@@ -122,12 +143,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     def client_ip(request: Request) -> str:
-        fwd = request.headers.get("x-forwarded-for", "")
-        return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "?")
+        return request.client.host if request.client else "?"
+
+    model_cookie = 'perspectives_model_owner'
+
+    def owner_id(request: Request) -> str:
+        token = request.cookies.get(model_cookie)
+        return hashlib.sha256(token.encode()).hexdigest() if token else ''
+
+    def protected_transport(request: Request) -> bool:
+        return request.url.scheme == 'https' or (
+            request.url.hostname in ('localhost', '127.0.0.1', '::1')
+            and client_ip(request) in ('127.0.0.1', '::1', 'testclient')
+        )
+
+    def require_secure(request: Request) -> None:
+        if not protected_transport(request):
+            raise HTTPException(403, '请打开 HTTPS 页面或本机预览，再配置自带模型')
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith('/api/model-connections'):
+            return JSONResponse({'detail': '模型配置格式无效'}, status_code=422)
+        return await request_validation_exception_handler(request, exc)
 
     @app.middleware("http")
     async def limit(request: Request, call_next):
         """按 IP 限制写请求的频率；读请求不限（前端要轮询）。"""
+        path = request.url.path
+        parts = path.strip('/').split('/')
+        sid = parts[2] if len(parts) >= 3 and parts[:2] == ['api', 'sessions'] else None
+        connection = None
+        if sid:
+            svc = request.app.state.svc
+            connection = svc.model_binding(sid)
+            if connection:
+                binding = connection
+                if not protected_transport(request) or not hmac_eq(owner_id(request), binding['owner']):
+                    return JSONResponse({'detail': 'session not found'}, status_code=404)
+                if request.method == 'POST' and parts[-1] != 'feedback':
+                    routes = binding.get('connections', {'default': binding.get('revision')})
+                    if any(not svc.model_vault.get(svc.model_vault.key(binding['owner'], key), revision)
+                           for key, revision in routes.items()):
+                        return JSONResponse({'detail': '自带模型连接已失效，请在设置中重新连接并创建新讨论'}, status_code=409)
+        if request.method in ('POST', 'PUT', 'DELETE') and (
+            path.startswith('/api/model-connections') or sid or path.rstrip('/') in ('/api/sessions', '/api/quick')
+        ):
+            origin = request.headers.get('origin')
+            if origin and origin != f'{request.url.scheme}://{request.url.netloc}' and (
+                path.startswith('/api/model-connections') or owner_id(request)
+            ):
+                return JSONResponse({'detail': '请从同一站点操作'}, status_code=403)
         if settings.rate_per_minute and request.method in ("POST", "PUT", "DELETE"):
             ip, now = client_ip(request), time.monotonic()
             recent = [t for t in hits.get(ip, []) if now - t < 60]
@@ -139,7 +205,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if len(hits) > 5000:  # 防止字典无限增长
                 for k in [k for k, v in hits.items() if not v or now - v[-1] > 60]:
                     hits.pop(k, None)
-        return await call_next(request)
+        response = await call_next(request)
+        if connection:
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.exception_handler(Busy)
     async def busy(_: Request, exc: Busy):
@@ -189,6 +258,109 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def health(svc: Services = Depends(svc_of)):
         return {"ok": True, "mock": svc.llm.mock, "content_version": svc.content.version}
 
+    async def probe(model: UserModel):
+        endpoint = model.endpoint()
+        try:
+            async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
+                response = await client.post(endpoint, headers={'Authorization': 'Bearer ' + model.api_key}, json={
+                    'model': model.model, 'messages': [{'role': 'user', 'content': 'Return only JSON: {"ok":true}'}], 'max_tokens': 128,
+                })
+            valid = response.status_code == 200 and extract_json(response.json()['choices'][0]['message']['content']).get('ok') is True
+            return {'ok': valid, 'status_code': response.status_code}
+        except httpx.HTTPError:
+            return {'ok': False, 'status_code': None, 'detail': '连接失败，请检查服务商和网络'}
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return {'ok': False, 'status_code': 200, 'detail': '模型未返回应用需要的 JSON 格式'}
+
+    @app.post('/api/model-connections/test')
+    async def test_model_connection(body: ModelConnectionIn, request: Request):
+        require_secure(request)
+        return await probe(UserModel(body.provider, body.model.strip(), body.api_key))
+
+    @app.get('/api/model-connections')
+    def model_connection(request: Request, svc: Services = Depends(svc_of)):
+        saved = svc.model_vault.connections(owner_id(request)) if protected_transport(request) and owner_id(request) else {}
+        connections = [{'id': key, 'provider': item[1].provider, 'model': item[1].model} for key, item in saved.items()]
+        return JSONResponse({
+            'available': protected_transport(request),
+            'providers': [{'id': key, 'suggested_model': model} for key, (_, model) in KNOWN.items()],
+            'connection': next(iter(connections), None),
+            'connections': connections,
+            'platform_models': [
+                {'id': key, 'model': svc.llm.providers[key].model if key in svc.llm.providers else '本地模拟'}
+                for key in svc.llm.persona_pool
+            ],
+        }, headers={'Cache-Control': 'no-store'})
+
+    @app.put('/api/model-connections')
+    async def save_model_connection(body: ModelConnectionIn, request: Request, add: bool = False, svc: Services = Depends(svc_of)):
+        require_secure(request)
+        model = UserModel(body.provider, body.model.strip(), body.api_key)
+        result = await probe(model)
+        if not result['ok']:
+            raise HTTPException(400, result.get('detail') or '模型验证失败，请检查密钥、模型和额度')
+        token = request.cookies.get(model_cookie) or secrets.token_urlsafe(32)
+        owner = hashlib.sha256(token.encode()).hexdigest()
+        if add and len(svc.model_vault.connections(owner)) >= 12:
+            raise HTTPException(409, '最多保存 12 个个人模型连接')
+        connection_id = secrets.token_hex(8) if add else 'default'
+        key = svc.model_vault.key(owner, connection_id)
+        revision = svc.model_vault.put(key, model)
+        asyncio.get_running_loop().call_later(svc.model_vault.ttl_seconds, svc.model_vault.discard, key, revision)
+        response = JSONResponse({'id': connection_id, 'provider': model.provider, 'model': model.model}, headers={'Cache-Control': 'no-store'})
+        response.set_cookie(model_cookie, token, httponly=True, samesite='strict',
+                            secure=request.url.scheme == 'https', max_age=86400 * 30)
+        return response
+
+    @app.delete('/api/model-connections')
+    def remove_model_connection(request: Request, connection_id: str = Query('default', max_length=40), svc: Services = Depends(svc_of)):
+        require_secure(request)
+        owner = owner_id(request)
+        if owner and connection_id in svc.model_vault.connections(owner):
+            svc.model_vault.discard(svc.model_vault.key(owner, connection_id))
+        return {'ok': True}
+
+    async def create_discussion(svc: Services, request: Request, req: dict):
+        use_personal = req.pop('use_personal_model', False)
+        default = (req.pop('default_model_connection', None) or 'default') if use_personal else None
+        choices = req.pop('role_models', {})
+        options = req.setdefault('options', {})
+        allowed_roles = {key for key in (options.get('team') or []) if isinstance(key, str) and key in svc.content.personas} if choices else set()
+        if choices and isinstance(options.get('sage'), str) and options['sage'] in svc.content.sages:
+            allowed_roles.add(options['sage'])
+        if req.get('custom_persona'):
+            allowed_roles.add('custom')
+        if set(choices) - allowed_roles:
+            raise HTTPException(400, '请只为已入座的角色选择模型')
+        personal_ids = {default} if default else set()
+        for route in choices.values():
+            source, _, model_id = route.partition(':')
+            if source == 'personal' and model_id:
+                personal_ids.add(model_id)
+            elif source != 'platform' or model_id not in [*svc.llm.persona_pool, 'auto']:
+                raise HTTPException(400, '所选模型不可用')
+        if choices:
+            options['role_models'] = choices
+        if not personal_ids:
+            return await engine.create_session(svc, req)
+        require_secure(request)
+        owner = owner_id(request)
+        active = svc.model_vault.connections(owner) if owner else {}
+        if personal_ids - active.keys():
+            raise HTTPException(409, '请在设置中连接自己的模型')
+        sid = new_id('s_', 20)
+        req.update(_sid=sid, user_id=None)
+        svc.pending_models[sid] = {
+            'owner': owner, 'default': default,
+            'connections': {key: active[key][0] for key in personal_ids},
+        }
+        try:
+            return await engine.create_session(svc, req)
+        except LLMError:
+            raise HTTPException(502, '自带模型调用失败，请检查模型和额度') from None
+        finally:
+            svc.pending_models.pop(sid, None)
+
     @app.get("/api/personas")
     def personas(svc: Services = Depends(svc_of)):
         return {"personas": [svc.content.public_persona(p) for p in svc.content.personas.values()],
@@ -201,18 +373,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ---------- 会话 ----------
     @app.post("/api/sessions")
-    async def create(body: SessionIn, svc: Services = Depends(svc_of)):
+    async def create(body: SessionIn, request: Request, svc: Services = Depends(svc_of)):
         req = body.model_dump()
         if req["mode"] not in ("quick", "deep"):
             raise ValueError("mode must be quick or deep")
         req["options"] = {k: v for k, v in req["options"].items() if k in PUBLIC_OPTIONS}
-        s = await engine.create_session(svc, req)
+        s = await create_discussion(svc, request, req)
         return view(svc, s)
 
     @app.post("/api/quick")
-    async def quick(body: QuickIn, svc: Services = Depends(svc_of)):
+    async def quick(body: QuickIn, request: Request, svc: Services = Depends(svc_of)):
         """快速模式一步到位：选预设题和 MBTI，直接开始。"""
-        s = await engine.create_session(svc, {"mode": "quick", **body.model_dump()})
+        req = body.model_dump()
+        req['options'] = {'team': req.pop('team'), 'sage': req.pop('sage')}
+        s = await create_discussion(svc, request, {"mode": "quick", **req})
         engine.start(svc, s["id"])
         return view(svc, svc.store.get_session(s["id"]))
 

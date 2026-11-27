@@ -102,6 +102,8 @@ class LLM:
         self.mock = settings.force_mock or not self.providers
         self._sems: dict[str, asyncio.Semaphore] = dict()  # 每个提供方单独限流，一家慢不拖累别家
         self._client: httpx.AsyncClient | None = None
+        self._personal_client: httpx.AsyncClient | None = None
+        self.personal_model = None
         self.dead: set[str] = set()  # 密钥被拒（401/403）的提供方，本次运行不再调用，避免白白重试
         self._session_calls: dict[str, int] = dict()
         self._day = ("", 0)
@@ -156,6 +158,9 @@ class LLM:
         }
 
     async def close(self) -> None:
+        if self._personal_client:
+            await self._personal_client.aclose()
+            self._personal_client = None
         if self._client:
             await self._client.aclose()
             self._client = None
@@ -174,12 +179,11 @@ class LLM:
         mock: dict | None = None,
     ) -> tuple[dict, str]:
         """返回 (解析后的 JSON, 实际使用的模型名)。解析失败会重试一次。"""
-        if self.mock:
+        if self.mock and not self._personal(session_id, provider):
             if self.settings.mock_delay:
                 await asyncio.sleep(self.settings.mock_delay)
             self._log(session_id, purpose, "mock", "mock", 0, 0, 0, True, None)
             return mock_response(purpose, mock or dict()), "mock"
-        last: Exception | None = None
         for attempt in range(2):
             text, used = await self.text(
                 purpose, system, user, provider=provider, session_id=session_id,
@@ -187,10 +191,12 @@ class LLM:
             )
             try:
                 return extract_json(text), used
-            except ValueError as e:
-                last = e
-                log.warning("bad JSON from %s for %s: %s", used, purpose, e)
-        raise LLMError(f"{purpose}: model did not return valid JSON ({last})")
+            except ValueError:
+                log.warning("bad JSON from %s for %s", used, purpose)
+        raise LLMError(f"{purpose}: model did not return valid JSON")
+
+    def _personal(self, session_id, provider=None):
+        return self.personal_model(session_id, provider) if session_id and self.personal_model else None
 
     async def text(
         self,
@@ -206,13 +212,27 @@ class LLM:
         mock: dict | None = None,
         history: list[dict] | None = None,
     ) -> tuple[str, str]:
+        connection = self._personal(session_id, provider)
+        if connection:
+            model = connection[1]
+            if model is None:
+                raise LLMError("personal model connection expired or removed")
+            p = Provider("personal", model.endpoint().removesuffix('/chat/completions'),
+                         model.api_key, model.model, json_mode=False)
+            result = await self._call(p, purpose, system, user, session_id, temperature,
+                                      max_tokens, json_mode, history, personal=True, route=provider)
+            return result, p.name
         if self.mock:
             if self.settings.mock_delay:
                 await asyncio.sleep(self.settings.mock_delay)
             self._log(session_id, purpose, "mock", "mock", 0, 0, 0, True, None)
             return str(mock_response(purpose, mock or dict()).get("text", "")), "mock"
-        first = provider if provider in self.providers else self.judge
-        order = [n for n in [first] + [n for n in self.providers if n != first] if n not in self.dead]
+        platform_route = bool(provider and provider.startswith('platform:'))
+        chosen = provider.partition(':')[2] if platform_route else provider
+        strict = platform_route and chosen != 'auto'
+        first = chosen if chosen in self.providers else self.judge
+        candidates = [first] if strict else [first] + [n for n in self.providers if n != first]
+        order = [n for n in candidates if n not in self.dead]
         if not order:
             raise LLMError("no usable provider: all API keys were rejected")
         errors = []
@@ -227,9 +247,15 @@ class LLM:
                 log.warning("provider %s failed for %s, trying next: %s", name, purpose, e)
         raise LLMError("all providers failed: " + " | ".join(errors))
 
-    async def _call(self, p: Provider, purpose, system, user, session_id, temperature, max_tokens, json_mode, history=None) -> str:
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self.settings.llm_timeout)
+    async def _call(self, p: Provider, purpose, system, user, session_id, temperature, max_tokens, json_mode, history=None, *, personal=False, route=None) -> str:
+        if personal:
+            if self._personal_client is None:
+                self._personal_client = httpx.AsyncClient(timeout=self.settings.llm_timeout, follow_redirects=False, trust_env=False)
+            client = self._personal_client
+        else:
+            if self._client is None:
+                self._client = httpx.AsyncClient(timeout=self.settings.llm_timeout)
+            client = self._client
         body = {
             "model": p.model,
             "messages": [dict(role="system", content=system)] + list(history or []) + [dict(role="user", content=user)],
@@ -239,8 +265,8 @@ class LLM:
         }
         headers = {"Authorization": f"Bearer {p.api_key}", "Content-Type": "application/json"}
         err = "unknown"
-        for attempt in range(self.settings.llm_max_retries + 1):
-            if p.name in self.dead:
+        for attempt in range(1 if personal else self.settings.llm_max_retries + 1):
+            if not personal and p.name in self.dead:
                 break
             self._spend(session_id)
             if json_mode and p.json_mode:
@@ -252,7 +278,11 @@ class LLM:
             try:
                 sem = self._sems.setdefault(p.name, asyncio.Semaphore(self.settings.llm_concurrency))
                 async with sem:
-                    r = await self._client.post(f"{p.base_url}/chat/completions", json=body, headers=headers)
+                    if personal:
+                        current = self._personal(session_id, route)
+                        if not current or current[1] is None:
+                            raise LLMError("personal model connection expired or removed")
+                    r = await client.post(f"{p.base_url}/chat/completions", json=body, headers=headers)
                 ms = int((time.monotonic() - t0) * 1000)
                 if r.status_code == 200:
                     data = r.json()
@@ -264,22 +294,25 @@ class LLM:
                         return content
                     err = "empty response"
                 else:
-                    err = f"HTTP {r.status_code}: {r.text[:200]}"
+                    # Upstream error bodies can echo prompts, credentials or personal data.
+                    # Keep operational status without writing the response body to logs.
+                    err = f"HTTP {r.status_code}"
                     if r.status_code == 400 and json_mode and p.json_mode:
                         p.json_mode = False  # 这家不支持 JSON 模式，之后靠提示词约束
                     elif r.status_code in (401, 403):
                         retryable = False
-                        self.dead.add(p.name)
-                        log.error("provider %s rejected the API key (HTTP %s), disabled until restart", p.name, r.status_code)
+                        if not personal:
+                            self.dead.add(p.name)
+                            log.error("provider %s rejected the API key (HTTP %s), disabled until restart", p.name, r.status_code)
                     elif r.status_code in (400, 404):
                         retryable = False
-            except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
+            except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError, AttributeError) as e:
                 ms = int((time.monotonic() - t0) * 1000)
-                err = f"{type(e).__name__}: {e}"
+                err = type(e).__name__
             self._log(session_id, purpose, p.name, p.model, 0, 0, ms, False, err)
             if not retryable:
                 break
-            if attempt < self.settings.llm_max_retries:
+            if not personal and attempt < self.settings.llm_max_retries:
                 await asyncio.sleep(1.5 * (attempt + 1))
         raise LLMError(err)
 

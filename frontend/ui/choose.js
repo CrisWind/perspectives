@@ -1,6 +1,11 @@
 (() => {
   const people = DESIGN_DATA.people, el = id => document.getElementById(id);
   const draft = Council.draft(), selected = new Set(draft.selected);
+  const settingsLink = document.createElement('a');
+  settingsLink.href = '/settings/?from=choose';
+  settingsLink.className = 'quiet';
+  settingsLink.textContent = '⚙ 设置';
+  document.querySelector('header.nav').append(settingsLink);
   let focus = draft.focus, customized = draft.customized, busy = false, sages = [];
   const savedRole = Council.read('perspectives.workshop') || null;
   const workshop = document.createElement('section');
@@ -20,6 +25,15 @@
   el('question').value = draft.question;
   el('leaning').value = draft.leaning;
   el('reasons').value = draft.reasons;
+  function modelRoles() {
+    const roles = people.filter(person => selected.has(person.id));
+    const sage = sages.find(person => person.id === el('thinker').value);
+    if (sage) roles.push(sage);
+    if (savedRole) roles.push({id:'custom', name:savedRole.name});
+    return roles;
+  }
+  RoundtableModels.mount(workshop, () => modelRoles().filter(role => role.id !== el('thinker').value), [el('seats')]);
+  RoundtableModels.mountSage(el('sage-detail'), () => sages.find(sage => sage.id === el('thinker').value), [el('thinker')]);
   function save() {
     Council.save({question:el('question').value, leaning:el('leaning').value, reasons:el('reasons').value,
       selected:[...selected], sage:el('thinker').value, customized, focus});
@@ -129,6 +143,7 @@
     const custom_persona = savedRole ? {name:savedRole.name, framework:savedRole.framework, style:savedRole.style, corpus_ids:savedRole.corpus_ids || []} : null;
     const avatar = savedRole?.avatar || '';
     const payload = {dilemma:el('question').value.trim(), leaning:el('leaning').value.trim(),
+      ...RoundtableModels.payload(modelRoles()),
       reasons:el('reasons').value.split('\n').map(s => s.trim()).filter(Boolean),
       mode:'deep', custom_persona, options:{team:[...selected], skip_questions:true, ...(el('thinker').value ? {sage:el('thinker').value} : {})}};
     save(); setBusy(true); el('submit-error').textContent = '';

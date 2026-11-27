@@ -14,6 +14,7 @@ from .llm import LLM, LLMError
 from .search import Search
 from .store import Store
 from .util import clip, new_id
+from .user_models import SessionModelVault
 
 log = logging.getLogger("perspectives.engine")
 
@@ -35,10 +36,33 @@ class Services:
         self.store = store or Store(settings.db_path)
         self.content = content or Content()
         self.llm = llm or LLM(settings, self.store)
+        self.model_vault = SessionModelVault()
+        self.pending_models = {}
+        self.llm.personal_model = self.personal_model
         self.search = search or Search(settings)
         self.tasks: dict[str, asyncio.Task] = dict()
         self.pending: dict[str, list[dict]] = dict()  # 辩论进行中用户的插话，等下一轮处理
         self._waiters: dict[str, asyncio.Event] = dict()
+
+    def model_binding(self, sid: str):
+        binding = self.pending_models.get(sid)
+        if binding is None:
+            session = self.store.get_session(sid) or {}
+            binding = (session.get('options') or {}).get('personal_model')
+        return binding
+
+    def personal_model(self, sid: str, route: str | None = None):
+        binding = self.model_binding(sid)
+        if not binding or (route and route.startswith('platform:')):
+            return None
+        connection_id = route.partition(':')[2] if route and route.startswith('personal:') else binding.get('default')
+        if connection_id:
+            revision = binding['connections'].get(connection_id)
+            return binding, (self.model_vault.get(self.model_vault.key(binding['owner'], connection_id), revision)
+                             if revision else None)
+        if 'revision' in binding:  # Sessions created before multiple connections
+            return binding, self.model_vault.get(binding['owner'], binding['revision'])
+        return None
 
     def emit(self, sid: str, type_: str, data: dict) -> dict:
         ev = self.store.append_event(sid, type_, data)
@@ -113,7 +137,10 @@ def _stop_for_safety(svc: Services, base: dict, crisis: dict, session: dict | No
     if session is None:
         session = svc.store.create_session(dict(
             base, dilemma="（内容涉及安全提示，未保存）", leaning="", category="other", reasons=[], facts=[], questions=[],
-            status="safety", options=dict(safety_kind=crisis["kind"]),
+            status="safety", options={
+                'safety_kind': crisis['kind'],
+                **({'personal_model': svc.pending_models[sid]} if sid in svc.pending_models else {}),
+            },
         ))
     else:
         svc.store.update_session(sid, status="safety", options=dict(session.get("options") or dict(), safety_kind=crisis["kind"]))
@@ -133,7 +160,9 @@ async def create_session(svc: Services, req: dict) -> dict:
     custom = _custom_persona(svc, req["custom_persona"]) if req.get("custom_persona") else None
     if custom:
         opts["custom_persona"] = custom
-    sid = new_id("s_", 20)
+    sid = req.get('_sid') or new_id("s_", 20)
+    if binding := svc.pending_models.get(sid):
+        opts.update(personal_model=binding, use_cache=False, use_experience=False)
     user_id = req.get("user_id") or None
     mbti = norm_mbti(req.get("mbti"))
     if user_id and not mbti:
@@ -171,6 +200,8 @@ async def create_session(svc: Services, req: dict) -> dict:
         "facts": facts, "max_questions": max_q},
             )
         except LLMError as e:
+            if binding:
+                raise
             log.warning("clarify failed, using raw input: %s", e)
             out = dict()
         reasons = _reason_list(out.get("reasons") if isinstance(out.get("reasons"), list) else []) \
@@ -282,7 +313,13 @@ class Debate:
             self.team = [*self.team, self.custom]
         self.quotes: dict[str, list[dict]] = dict()
         self.names = {p["id"]: p["name"] for p in self.team}
-        self.provider = {p["id"]: svc.llm.persona_provider(i) for i, p in enumerate(self.team)}
+        self.provider = {}
+        binding = self.opts.get('personal_model') or {}
+        choices = self.opts.get('role_models', {})
+        for i, p in enumerate(self.team):
+            key = 'custom' if p.get('custom') else p['id']
+            default = 'personal' if binding.get('default') or 'revision' in binding else svc.llm.persona_provider(i)
+            self.provider[p['id']] = choices.get(key, default)
         self.index = {p["id"]: i for i, p in enumerate(self.team)}
         # 续跑（会后异议）时从库里恢复状态
         self.pool: list[dict] = svc.store.claims(self.sid)
@@ -341,7 +378,7 @@ class Debate:
             self.emit("status", {"status": "running"})
             cacheable = (
                 self.s["mode"] == "quick" and self.s.get("preset_id") and self.engine_on
-                and self.opts.get("use_cache", True) and not self.custom
+                and self.opts.get("use_cache", True) and not self.custom and not self.opts.get('role_models')
             )
             cached = self.svc.store.get_preset_run(self.cache_key()) if cacheable else None
             if cached:
@@ -435,6 +472,8 @@ class Debate:
             self.emit("experience.applied", {"items": items})
 
     async def _search(self) -> None:
+        if self.opts.get('personal_model'):
+            return
         searcher = next((p for p in self.team if p.get("can_search")), None)
         if not searcher or not self.svc.search.enabled:
             return
@@ -526,7 +565,8 @@ class Debate:
         need_challenge: bool, rejection: list[dict] | None, attempt: int) -> dict:
         svc = self.svc
         fw = svc.content.framework_of(p)
-        system = prompts.persona_system(p, fw, svc.settings.speech_limit, self.patches.get(p["id"]), svc.search.enabled)
+        system = prompts.persona_system(p, fw, svc.settings.speech_limit, self.patches.get(p["id"]),
+                                        svc.search.enabled and not self.opts.get('personal_model'))
         if p.get('custom'):
             system += '\n【角色自主行动】结合自己的观点与资料，选择表达观点（speak）或提出问题（ask）。在 JSON 顶层增加 action 字段；提问时 speech 写具体问题，claims 说明关注点。'
         visible = [] if kind == "independent" else list(self.pool)

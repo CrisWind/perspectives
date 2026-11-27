@@ -99,7 +99,8 @@ async def apply_feedback(svc, sid: str, items: list[dict], user_id: str | None =
     for e in store.events(sid, types=("experience.applied",)):
         for it in e["data"].get("items", []):
             applied.setdefault(it["persona_id"], []).append(it["id"])
-    uid = user_id or session.get("user_id")
+    personal_model = bool((session.get('options') or {}).get('personal_model'))
+    uid = None if personal_model else user_id or session.get("user_id")
     category = session.get("category") or "other"
     result = {"accepted": 0, "ignored": 0, "learned": [], "reinforced": [], "skipped_support": 0}
     prof = load_profile(store, uid) if uid else None
@@ -111,7 +112,7 @@ async def apply_feedback(svc, sid: str, items: list[dict], user_id: str | None =
             continue
         first = store.save_feedback(sid, claim["id"], label, uid)
         result["accepted"] += 1
-        if not first or session.get("mode") == "eval":
+        if not first or session.get("mode") == "eval" or personal_model:
             continue  # 改标签只更新记录，不重复计入进化
         persona = svc.content.personas.get(claim["persona_id"])
         custom = (session.get("options") or dict()).get("custom_persona")

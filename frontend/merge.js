@@ -60,12 +60,17 @@
   try{const saved=JSON.parse(localStorage.getItem('perspectives.merge.lineup'));if(Array.isArray(saved)&&saved.length<=4&&saved.every(id=>people.some(p=>p.id===id)))selectedRoles=[...new Set(saved)]}catch{}
   render();
   const sageSelect=document.getElementById('merge-sage');
+  RoundtableModels.mount(workshopEntry, () => roundtableModelRoles().filter(role => role.id !== selectedSage), [
+    document.getElementById('selected-roster'), document.getElementById('sage-buttons'),
+  ]);
   const sageChoices=[{id:'',name:'不邀请',note:'保持四人讨论'},{id:'wangyangming',name:'王阳明',note:'知行合一'},{id:'sushi',name:'苏轼',note:'换个角度看处境'},{id:'sartre',name:'萨特',note:'自由与责任'}];
   sageSelect.replaceChildren(...sageChoices.map(p=>new Option(p.name,p.id)));
   function selectSage(id){selectedSage=id;sageSelect.value=id;if(!session){team=people.filter(p=>selectedRoles.includes(p.id));if(selectedSageRole())team.push(selectedSageRole());cast()}document.querySelectorAll('#sage-buttons button').forEach(b=>{const chosen=b.dataset.id===id;b.classList.toggle('selected',chosen);b.setAttribute('aria-pressed',String(chosen))});try{localStorage.setItem('perspectives.merge.sage',id)}catch{}}
   document.getElementById('sage-buttons').replaceChildren(...sageChoices.map(p=>{const b=document.createElement('button');b.type='button';b.dataset.id=p.id;if(p.id){const portrait=document.createElement('img');portrait.src='assets/'+p.id+'.png';portrait.alt=p.name;portrait.className='sage-choice-portrait';b.append(portrait)}const title=document.createElement('strong'),note=document.createElement('small');title.textContent=p.name;note.textContent=p.note;b.append(title,note);b.onclick=()=>selectSage(p.id);return b}));
   sageSelect.onchange=()=>selectSage(sageSelect.value);
   try{const id=localStorage.getItem('perspectives.merge.sage')||'';selectSage(sageChoices.some(p=>p.id===id)?id:'')}catch{selectSage('')}
+  const sageButtons = document.getElementById('sage-buttons');
+  RoundtableModels.mountSage(sageButtons, selectedSageRole, [sageButtons, sageSelect]);
   document.getElementById('sage-state').textContent='可先选择嘉宾；实时讨论需后端接口支持，离线示例不生成思想家发言。';
   nativeFetch(apiBase+'/api/personas',{signal:AbortSignal.timeout(7000)}).then(async r=>{if(!r.ok)throw new Error();return r.json()}).then(catalog=>{if(Array.isArray(catalog.frameworks)){const field=document.getElementById('custom-framework'),value=field.value;field.replaceChildren(new Option('请选择',''),...catalog.frameworks.map(p=>new Option(p.name,p.id)));field.value=value;}const available=new Set((catalog.sages||[]).map(p=>p.id));document.getElementById('sage-state').textContent='后端已连接 · 当前开放：'+(sageChoices.filter(p=>p.id&&available.has(p.id)).map(p=>p.name).join('、')||'暂无')+'。';}).catch(()=>{document.getElementById('sage-state').textContent='当前未连接后端，选择会保留；接口接通后以 options.sage 提交。';});
   const stopButton=document.createElement('button');stopButton.type='button';stopButton.id='stop-discussion';stopButton.textContent='停止讨论';stopButton.title='停止当前页面播放；后端生成取消接口待接入';document.querySelector('.caption-top').append(stopButton);
