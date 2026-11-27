@@ -9,6 +9,7 @@ import re
 from . import evolution, prompts, quality, safety
 from .config import Settings
 from .content import Content, norm_mbti, pick_quotes, select_team
+from .role_agent import RoleAgentState
 from .llm import LLM, LLMError
 from .search import Search
 from .store import Store
@@ -90,11 +91,14 @@ def _custom_persona(svc: Services, raw: dict) -> dict:
     name = (raw.get("name") or "").strip()
     if not name:
         raise ValueError("custom_persona.name is required")
+    corpus_ids = list(dict.fromkeys(raw.get('corpus_ids') or []))
+    if len(corpus_ids) > 3 or any(i not in svc.content.sages for i in corpus_ids):
+        raise ValueError('custom_persona.corpus_ids contains an unknown source')
     return {
         "id": "u_" + new_id("", 8), "name": clip(name, 12), "role": "debater", "framework": fw,
         "mbti": norm_mbti(raw.get("mbti")), "tagline": clip(raw.get("tagline") or "", 60),
         "style": clip(raw.get("style") or "", 120), "look": clip(raw.get("look") or "", 120),
-        "can_search": False, "rank": 999, "color": "", "custom": True,
+        "can_search": False, "rank": 999, "color": "", "custom": True, "corpus_ids": corpus_ids,
     }
 
 
@@ -286,6 +290,17 @@ class Debate:
         for row in svc.store.stances(self.sid):
             self.stance[row["persona_id"]] = row
         utts = svc.store.utterances(self.sid)
+        action_events = svc.store.events(self.sid, types=('utterance.completed',))
+        action_types = {e['data'].get('id'): e['data'].get('action', 'speak') for e in action_events}
+        self.role_agents = {p['id']: RoleAgentState(p['id']) for p in self.team}
+        for row in utts:
+            agent = self.role_agents.get(row['persona_id'])
+            if agent:
+                action_type = action_types.get(row['id'], 'speak')
+                agent.record_action({'type': action_type if action_type in ('speak', 'ask') else 'speak', 'text': row['speech'], 'round': row['round']})
+        for role_id, stance in self.stance.items():
+            if role_id in self.role_agents:
+                self.role_agents[role_id].stance = dict(stance)
         self.n_claim = max([int(c["id"][1:]) for c in self.pool], default=0)
         self.n_utt = max([int(u["id"][1:]) for u in utts], default=0)
         self.round = max([u["round"] for u in utts], default=0)
@@ -512,20 +527,36 @@ class Debate:
         svc = self.svc
         fw = svc.content.framework_of(p)
         system = prompts.persona_system(p, fw, svc.settings.speech_limit, self.patches.get(p["id"]), svc.search.enabled)
+        if p.get('custom'):
+            system += '\n【角色自主行动】结合自己的观点与资料，选择表达观点（speak）或提出问题（ask）。在 JSON 顶层增加 action 字段；提问时 speech 写具体问题，claims 说明关注点。'
         visible = [] if kind == "independent" else list(self.pool)
+        agent = self.role_agents[p['id']]
+        agent.observations = [dict(c) for c in visible]
         sage_text = ""
         if p.get("sage"):
             if p["id"] not in self.quotes:
                 asked = " ".join([self.s["dilemma"], self.s.get("leaning") or "", *(r["text"] for r in self.s["reasons"])])
                 self.quotes[p["id"]] = pick_quotes(p, asked)
             sage_text = prompts.sage_block(p, self.quotes[p["id"]])
+        elif p.get('custom') and p.get('corpus_ids'):
+            asked = ' '.join([self.s['dilemma'], *(r['text'] for r in self.s['reasons'])])
+            blocks, selected_quotes = [], []
+            for source_id in p['corpus_ids']:
+                source = svc.content.sages[source_id]
+                quotes = pick_quotes(source, asked, k=2)
+                selected_quotes.extend(quotes)
+                blocks.append('【参考资料：' + source['name'] + '】\n' + prompts.sage_block(source, quotes))
+            self.quotes[p['id']] = selected_quotes
+            sage_text = '以下资料仅供参考，不代表人物本人或其完整思想；不要把推测说成原文。\n' + '\n'.join(blocks)
         user = prompts.persona_user(
             self.s, rnd=self.round, kind=kind, pool=visible, names=self.names, sage=sage_text,
-            prev_stance=self.stance.get(p["id"]), focus=focus,
+            prev_stance=agent.stance or None, focus=focus,
             experiences=self.experiences.get(p["id"], []), profile_note=self.profile_note,
             search_results=self.search_results if p.get("can_search") else [],
             user_claims=user_claims, need_challenge=need_challenge, rejection=rejection,
         )
+        if p.get('custom') and agent.actions:
+            user += '\n\n【你之前的发言】\n' + '\n'.join('- ' + a['text'] for a in agent.actions[-2:]) + '\n结合已有立场独立判断，避免重复。'
         out, _ = await svc.llm.json(
             "speak", system, user, provider=self.provider[p["id"]], session_id=self.sid,
             temperature=0.8 if attempt == 0 else 0.9, max_tokens=900,
@@ -569,10 +600,11 @@ class Debate:
                     log.warning("generation failed for %s: %s", j["p"]["id"], out)
                     continue
                 norm, issues = quality.normalize(out, self.s["reasons"], pool_ids, st.speech_limit)
+                j['selected_action'] = out.get('action') if out.get('action') in ('speak', 'ask') else 'speak'
                 j["norm"], j["issues"] = norm, issues
                 if norm is not None:
                     quality.check_sources(norm["claims"], allowed)  # 假来源直接去掉，不值得重写
-                    if j["p"].get("sage"):
+                    if j["p"].get("sage") or (j['p'].get('custom') and j['p'].get('corpus_ids')):
                         users = [self.s["dilemma"], self.s.get("leaning") or "", *(r["text"] for r in self.s["reasons"]),
                                  *(c["text"] for c in self.pool if c["persona_id"] == "user")]
                         qi, verified = quality.check_quotes(norm["speech"], norm["claims"], self.quotes.get(j["p"]["id"], []), users)
@@ -742,12 +774,15 @@ class Debate:
                 src["echoed_by"].append(pid)
         norm["stance"]["note"] = self._humanize(norm["stance"]["note"], pid)
         self.stance[pid] = norm["stance"]
+        self.role_agents[pid].stance = dict(norm['stance'])
+        self.role_agents[pid].record_action({'type': j.get('selected_action', 'speak'), 'text': norm['speech'], 'round': self.round})
         quotes = norm.get("quotes") or []
         if degraded and any(i.get("code") == "fake_quote" for i in cand.get("issues") or []):
             norm["speech"] = re.sub(r"[“「『\"]([^”」』\"]{6,})[”」』\"]", lambda m: m.group(1), norm["speech"])
             quotes = []
         self.emit("utterance.completed", {
             "id": f"u{self.n_utt}", "round": self.round, "kind": kind, "persona_id": pid, "quotes": quotes,
+            "action": j.get('selected_action', 'speak'),
             "speech": clip(norm["speech"], int(st.speech_limit * 1.6)), "claims": claims, "echoes": echoes,
             "stance": norm["stance"], "attempts": cand["attempts"], "degraded": degraded,
             "persona_flag": bool(degraded and cand["persona_issue"]),

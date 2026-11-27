@@ -29,6 +29,7 @@ class CustomPersonaIn(BaseModel):
     tagline: str = Field(default="", max_length=60)
     style: str = Field(default="", max_length=120)
     look: str = Field(default="", max_length=120)
+    corpus_ids: list[str] = Field(default_factory=list, max_length=3)
 
 
 class SessionIn(BaseModel):
