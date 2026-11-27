@@ -2,6 +2,19 @@
   const people = DESIGN_DATA.people, el = id => document.getElementById(id);
   const draft = Council.draft(), selected = new Set(draft.selected);
   let focus = draft.focus, customized = draft.customized, busy = false, sages = [];
+  const savedRole = Council.read('perspectives.workshop') || null;
+  const workshop = document.createElement('section');
+  workshop.className = 'role-workshop-entry';
+  const entryTitle = document.createElement('div');
+  const badge = document.createElement('span'); badge.className = 'role-entry-icon'; badge.textContent = '✦';
+  const copy = document.createElement('div');
+  const name = document.createElement('strong'); name.textContent = savedRole?.name || '创造一个专属角色';
+  const detail = document.createElement('p'); detail.textContent = savedRole ? '已准备入座 · 可以随时修改' : '自己的形象，喜欢的思想，独一无二的视角';
+  copy.append(name, detail); entryTitle.append(badge, copy); entryTitle.className = 'role-entry-title';
+  const open = document.createElement('a'); open.className = 'role-entry-link'; open.href = '/workshop/'; open.textContent = savedRole ? '编辑角色 ↗' : '打开角色工坊 ↗';
+  workshop.append(entryTitle, open);
+  if (savedRole) { const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'role-entry-remove'; remove.textContent = '移出本场'; remove.onclick = () => { Council.write('perspectives.workshop', null); location.reload(); }; workshop.append(remove); }
+  document.querySelector('.start-bar').before(workshop);
   const sageOption = el('thinker').closest('.sage-option');
   sageOption.outerHTML = '<section class="sage-option" aria-labelledby="sage-title"><div class="sage-heading"><span class="sage-glyph" aria-hidden="true">知</span><div class="sage-copy"><strong id="sage-title">邀请一位思想家</strong><p id="sage-status" role="status">正在确认可用状态…</p></div></div><div class="sage-select-wrap"><label for="thinker">思想家</label><select id="thinker" disabled aria-describedby="sage-detail"><option value="">不邀请思想家</option></select></div><p class="sage-detail" id="sage-detail">为圆桌增添一个跨越时代的视角。</p></section>';
   el('question').value = draft.question;
@@ -25,7 +38,7 @@
     const sage = sages.find(s => s.id === el('thinker').value);
     el('sage-detail').textContent = sage ? [sage.era, sage.tagline].filter(Boolean).join(' · ') : '为圆桌增添一个跨越时代的视角。';
     const error = validation();
-    el('summary').textContent = (el('question').value.trim() ? '问题已填写' : '等待填写问题') + ' · ' + selected.size + ' 位嘉宾' + (el('thinker').value ? ' + 1 位思想家' : '');
+    el('summary').textContent = (el('question').value.trim() ? '问题已填写' : '等待填写问题') + ' · ' + selected.size + ' 位嘉宾' + (el('thinker').value ? ' + 1 位思想家' : '') + (savedRole?.name ? ' + 1 位自创角色' : '');
     el('enter').disabled = busy || !!error;
     el('enter').textContent = busy ? '正在准备圆桌…' : '进入圆桌会议 ↗';
     el('status').textContent = error || '阵容已就绪，带着你的问题入座。';
@@ -113,9 +126,11 @@
   }
   el('enter').onclick = async () => {
     if (busy || validation()) return;
+    const custom_persona = savedRole ? {name:savedRole.name, framework:savedRole.framework, style:savedRole.style, corpus_ids:savedRole.corpus_ids || []} : null;
+    const avatar = savedRole?.avatar || '';
     const payload = {dilemma:el('question').value.trim(), leaning:el('leaning').value.trim(),
       reasons:el('reasons').value.split('\n').map(s => s.trim()).filter(Boolean),
-      mode:'deep', options:{team:[...selected], skip_questions:true, ...(el('thinker').value ? {sage:el('thinker').value} : {})}};
+      mode:'deep', custom_persona, options:{team:[...selected], skip_questions:true, ...(el('thinker').value ? {sage:el('thinker').value} : {})}};
     save(); setBusy(true); el('submit-error').textContent = '';
     try {
       // Retry a failed start against the same session instead of creating duplicates.
@@ -129,6 +144,7 @@
         throw new Error('这场讨论已中断，请重新开始。');
       }
       Council.write('perspectives.session', {id:result.id, selected:[...selected]});
+      Council.write('perspectives.avatar.' + result.id, avatar || null);
       Council.write('perspectives.pending', null);
       location.assign('/roundtable/?session=' + encodeURIComponent(result.id));
     } catch (error) {

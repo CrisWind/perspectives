@@ -40,8 +40,18 @@
   $('reply').placeholder = '补充一个事实，或说说你的不同看法';
   const applyTeam = roles => {
     team = roles; cast();
+    const custom = {avatar: Council.read('perspectives.avatar.' + sid)};
+    if (custom?.avatar && /^data:image\/(png|jpeg|webp);base64,/.test(custom.avatar)) {
+      for (const role of roles.filter(role => role.custom)) {
+        const actor = [...document.querySelectorAll('.actor')].find(item => item.dataset.role === role.id);
+        const placeholder = actor?.querySelector('.avatar');
+        if (placeholder) { const image = document.createElement('img'); image.src = custom.avatar; image.alt = role.name; image.className = 'workshop-avatar'; placeholder.replaceWith(image); }
+      }
+    }
     participants.textContent = '本场嘉宾：' + roles.map(role => person(role.id).name + (role.mbti ? ' · ' + role.mbti : '')).join('、');
   };
+  const stageCast = cast;
+  cast = function() { stageCast(); const avatar = Council.read('perspectives.avatar.' + sid); if (!avatar || !/^data:image\/(png|jpeg|webp);base64,/.test(avatar)) return; for (const role of team.filter(role => role.custom)) { const actor = [...document.querySelectorAll('.actor')].find(item => item.dataset.role === role.id); const placeholder = actor?.querySelector('.avatar'); if (placeholder) { const image = document.createElement('img'); image.src = avatar; image.alt = role.name; image.className = 'workshop-avatar'; placeholder.replaceWith(image); } } };
   let loading = false;
   async function restore() {
     if (loading) return;

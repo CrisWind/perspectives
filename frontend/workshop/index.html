@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>角色工坊 · Perspectives</title><link rel="stylesheet" href="/ui/workshop.css"></head><body>
+<header class="nav"><a class="brand" href="/">◉ <span>Perspectives</span></a><a class="back" href="/choose/">← 返回圆桌</a></header>
+<main><section class="intro"><p class="eyebrow">YOUR CHARACTER STUDIO &nbsp; / &nbsp; 角色工坊</p><h1>创造一位，<br><em>属于你的嘉宾。</em></h1><p>它可以是你家的猫，拥有苏轼的旷达，<br>也可以是一位只属于你的思考伙伴。</p></section>
+<div class="layout"><section class="editor"><div class="step-head"><span>01</span><div><h2>先认识你的角色</h2><p>从名字和一张熟悉的照片开始。</p></div></div>
+<label class="field">角色名字 <span>必填</span><input id="name" maxlength="12" placeholder="比如：东坡猫"></label>
+<label class="field">它是什么样的？ <span>可选</span><textarea id="style" maxlength="120" placeholder="温柔、好奇，说话带点幽默……"></textarea></label>
+<div class="field"><span class="field-label">添加一张形象参考</span><label class="upload" for="avatar"><span class="upload-icon">↥</span><span><b id="upload-title">选择一张照片</b><small>PNG、JPG 或 WebP，最大 5 MB</small></span><span class="upload-arrow">＋</span></label><input id="avatar" type="file" accept="image/png,image/jpeg,image/webp" hidden><p class="hint">照片保存在当前浏览器，可随时更换。</p></div>
+<div class="divider"></div><div class="step-head"><span>02</span><div><h2>给它一个思考的方向</h2><p>选一种思考方式，再为它搭配喜欢的思想资料。</p></div></div>
+<label class="field">思考方式 <span>必选</span><select id="framework"><option value="">正在加载思考方式…</option></select></label>
+<div class="field"><span class="field-label">思想资料 <span>最多选择 3 份 · 可不选</span></span><div id="sources" class="sources"><p>正在加载资料…</p></div><p class="hint">选中的资料会作为角色思考时的参考，不代表还原思想家本人。</p></div>
+<p id="error" class="error" role="alert"></p><div class="actions"><a class="cancel" href="/choose/">先不创建</a><button id="save" type="button">保存并邀请入座 <span>↗</span></button></div></section>
+<aside class="preview"><div class="preview-top"><div><span class="eyebrow">A SEAT FOR YOU</span><h2>它的圆桌席位</h2></div><span class="live">实时预览</span></div><div class="scene"><span class="spark s1">✳</span><span class="spark s2">✦</span><div class="portrait-wrap"><div class="portrait" id="portrait"><span>✦</span></div></div><div class="pedestal"></div></div><div class="preview-copy"><span class="preview-label">YOUR GUEST</span><h3 id="preview-name">你的新嘉宾</h3><p id="preview-style">每一种想法，都值得拥有自己的位置。</p><div id="preview-tags" class="preview-tags"><span>等待选择思想资料</span></div></div><div class="preview-note"><b>关于形象</b><p>这里先展示照片席位预览。把照片生成与圆桌角色一致的立体人物，还需要接入图像生成服务。</p></div></aside></div></main>
+<script src="/ui/roles.js"></script><script src="/ui/state.js"></script><script src="/ui/workshop.js"></script></body></html>

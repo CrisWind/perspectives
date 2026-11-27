@@ -18,3 +18,14 @@
 .sage-select-wrap select:focus-visible{outline:2px solid #7d9483;outline-offset:2px}.sage-select-wrap select:disabled{opacity:.6;cursor:default}
 .sage-detail{min-height:20px;margin:10px 0 0;color:#756e60;font-size:11px;line-height:1.7;overflow-wrap:anywhere}
 @media(max-width:600px){.sage-option{padding:16px}.sage-glyph{width:42px;height:42px;font-size:21px}}
+.workshop { margin-top:24px; display:grid; gap:14px; }
+.workshop .field { margin:0; }
+.workshop select { width:100%; padding:12px 14px; border:1px solid #d7ded5; border-radius:14px; background:#fafbf8; color:inherit; }
+.workshop fieldset { display:flex; flex-wrap:wrap; gap:10px; margin:0; padding:0; border:0; }
+.workshop legend { margin-bottom:10px; font-size:14px; font-weight:600; }
+.workshop fieldset label { display:flex; align-items:center; gap:6px; padding:8px 12px; border:1px solid #cfdad1; background:#fafbf8; border-radius:999px; font-size:14px; }
+.workshop input[type=file] { padding:10px; }
+.workshop-avatar { object-fit:cover; border-radius:50%; }
+
+
+.role-workshop-entry{display:flex;align-items:center;gap:16px;background:#f9f4f7;border:1px solid #e7d8e4;border-radius:20px;padding:20px;margin-top:24px}.role-entry-title{display:flex;align-items:center;gap:14px}.role-entry-icon{display:grid;place-items:center;background:#f1e3ec;color:#a55072;width:44px;height:44px;border-radius:14px}.role-entry-title p{margin:5px 0 0;font-size:12px;color:#8c8190}.role-entry-link{margin-left:auto;color:#934361;font-weight:700;font-size:14px}.role-entry-remove{border:0;background:none;color:#978b98;cursor:pointer}@media(max-width:780px){.role-workshop-entry{flex-wrap:wrap}.role-entry-link{margin-left:0}}

@@ -20,7 +20,7 @@ window.Council = (() => {
       focus: Number.isInteger(saved.focus) && saved.focus >= 0 && saved.focus < roster.length ? saved.focus : 0,
     };
   }
-  const base = location.port === '8000' ? '' : `${location.protocol}//${location.hostname}:${['5174', '5175'].includes(location.port) ? '8001' : '8000'}`;
+  const base = ['5174', '5175'].includes(location.port) ? `${location.protocol}//${location.hostname}:8001` : '';
   async function api(path, data) {
     let response;
     try {

@@ -4,6 +4,17 @@
   const gallery=document.createElement('section');gallery.className='merge-gallery';gallery.id='role-gallery';
   gallery.innerHTML=`<div class="gallery-heading"><div><span class="eyebrow">MEET YOUR COUNCIL</span><h2>让不一样的想法，坐在一起。</h2><p>16张原版性格卡沿圆环轮转。点击卡片转到面前，再邀请四位嘉宾入座。</p></div><span id="lineup-count"></span></div><div class="gallery-layout"><div class="card-stack ring-picker" role="region" aria-label="16位角色环形卡牌选择" tabindex="0"><div class="ring-track" aria-hidden="true"></div><div id="orbit-cards"></div></div><div class="gallery-detail"><span class="eyebrow" id="card-index"></span><h3 id="card-name"></h3><p id="card-description"></p><div class="gallery-controls"><button type="button" id="role-prev" aria-label="上一位">←</button><button type="button" id="role-next" aria-label="下一位">→</button><button type="button" id="orbit-toggle">暂停轮转</button><button type="button" id="card-main">查看卡面</button></div><button type="button" id="select-role" class="invite-button"></button><div id="selected-roster" class="selected-roster"></div><details class="thinker-box" open><summary>✦ 邀请一位思想家 <small>额外嘉宾</small></summary><p>借一位思想家的思考方式，看看同一个问题。</p><div id="sage-buttons" class="sage-buttons" role="group" aria-label="选择思想家"></div><label for="merge-sage">当前邀请</label><select id="merge-sage"><option value="">暂不邀请</option></select><p id="sage-state">连接后端后，读取实际开放的嘉宾名单。</p><small>按其思想推演，不是本人对现代事件的原话。</small></details><p class="gallery-note">示例播放使用原来的固定四人阵容；自选阵容用于实时会话。</p></div></div>`;
   document.querySelector('.arena').after(gallery);
+  const workshopEntry=document.createElement('section');
+  workshopEntry.className='gallery-workshop-entry';
+  const workshopCopy=document.createElement('div');
+  const workshopName=document.createElement('strong');
+  let workshopRole=null; try { workshopRole=JSON.parse(localStorage.getItem('perspectives.workshop')); } catch {}
+  workshopName.textContent=workshopRole?.name ? '✦ '+workshopRole.name+' · 已创建' : '✦ 创造你的专属角色';
+  const workshopDetail=document.createElement('p'); workshopDetail.textContent=workshopRole?.name ? '让你的角色带着自己的视角加入圆桌。' : '上传形象、选择思想资料，让它拥有自己的视角。';
+  workshopCopy.append(workshopName,workshopDetail);
+  const workshopLink=document.createElement('a'); workshopLink.href='/workshop/?from=selection'; workshopLink.textContent=workshopRole?.name?'编辑角色 ↗':'进入角色工坊 ↗';
+  workshopEntry.append(workshopCopy,workshopLink); gallery.querySelector('.thinker-box').before(workshopEntry);
+  if(new URLSearchParams(location.search).get('workshop')==='return') { document.body.classList.remove('step-intro','step-debate'); document.body.classList.add('step-select'); history.replaceState(null,'',location.pathname); }
   const homeEnter=document.getElementById('enter');
   document.querySelector('.stage-copy').append(homeEnter);
   const enterButton=document.createElement('button');enterButton.type='button';enterButton.id='confirm-lineup';enterButton.className='enter';enterButton.textContent='确认阵容，进入圆桌 ↗';

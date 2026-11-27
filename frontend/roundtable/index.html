@@ -352,7 +352,7 @@ body.discussion-mode .roundtable-sidebar .panel .result{margin:0}
 <section class="panel debate"><div class="section-title"><h2>交锋记录</h2><span id="phase" aria-live="polite">等你出题</span></div><div id="reason-filter" class="filters" hidden></div><div id="feed" class="feed"><p>开辩后，点角色可回看他的发言。角色回应上一轮的论点时，会标出他在接谁的话。</p></div><form id="interject" hidden><label for="reply">插一句</label><div class="actions"><input id="reply" required maxlength="1000" placeholder="补充事实，或提出异议"><button type="submit">加入 ↗</button></div></form></section></div>
 <section class="panel result" id="result" hidden><h2>决策卡</h2><div id="card"></div></section></aside></main><script>'use strict';
 const $ = id => document.getElementById(id);
-const apiBase = location.port === '8000' ? '' : `${location.protocol}//${location.hostname}:${['5174', '5175'].includes(location.port) ? '8001' : '8000'}`;
+const apiBase = ['5174', '5175'].includes(location.port) ? `${location.protocol}//${location.hostname}:8001` : '';
 const designs = {
   zhangfang: { name: '溯', cue: '先看看依据', color: '#dcff71' },
   laomou: { name: '弈', cue: '先想想后果', color: '#e0c5ff' },
