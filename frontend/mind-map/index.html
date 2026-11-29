@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>导图工作台 · Perspectives</title>
+  <link rel="stylesheet" href="../ui/mind-map.css">
+  <script defer src="../ui/mind-map.js"></script>
+</head>
+<body class="mind-map-page">
+  <a href="../">返回讨论</a>
+  <main>
+    <h1>导图工作台</h1>
+    <details id="saved-maps" hidden>
+      <summary>我的导图（此浏览器）</summary>
+      <ul></ul>
+    </details>
+    <p>导入 Perspectives 导图文件，继续编辑和导出。</p>
+    <div id="map"></div>
+  </main>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const library = document.getElementById('saved-maps');
+      const prefix = 'perspectives.mind-map.v1:';
+      try {
+        for (const key of Object.keys(localStorage).filter(key => key.startsWith(prefix))) {
+          const map = JSON.parse(localStorage.getItem(key));
+          const root = map?.nodes?.find(node => node.parent === null);
+          if (!root?.text) continue;
+          const item = document.createElement('li');
+          const link = document.createElement('a');
+          link.textContent = root.text;
+          link.href = '?discussion=' + encodeURIComponent(key.slice(prefix.length));
+          item.append(link);
+          library.querySelector('ul').append(item);
+          library.hidden = false;
+        }
+      } catch { /* Storage is optional in the workspace. */ }
+      PerspectivesMindMap.mount(document.getElementById('map'), {
+        card: {}, claims: new Map(), standalone: true,
+        savedId: new URLSearchParams(location.search).get('discussion'),
+      });
+    });
+  </script>
+</body>
+</html>
