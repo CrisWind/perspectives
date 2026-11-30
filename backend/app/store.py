@@ -8,6 +8,7 @@ import threading
 from typing import Any
 
 from .util import now_iso
+from .history import SCHEMA as HISTORY_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions(
@@ -88,6 +89,7 @@ class Store:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._lock = threading.RLock()
         self._conn.executescript(SCHEMA)
+        self._conn.executescript(HISTORY_SCHEMA)
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(experiences)").fetchall()}
         if "source" not in cols:  # 旧库升级
             self._conn.execute("ALTER TABLE experiences ADD COLUMN source TEXT DEFAULT 'user'")

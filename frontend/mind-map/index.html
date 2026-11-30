@@ -6,20 +6,87 @@
   <title>导图工作台 · Perspectives</title>
   <link rel="stylesheet" href="../ui/mind-map.css">
   <script defer src="../ui/mind-map.js"></script>
+  <script defer src="../ui/history.js"></script>
 </head>
 <body class="mind-map-page">
   <a href="../">返回讨论</a>
   <main>
     <h1>导图工作台</h1>
+    <section id="history-account">
+      <h2>我的讨论</h2>
+      <p id="history-status" role="status"></p>
+      <form id="history-login" hidden>
+        <label>用户名 <input name="username" required minlength="3" maxlength="40" autocomplete="username"></label>
+        <label>密码 <input name="password" type="password" required minlength="12" maxlength="128" autocomplete="current-password"></label>
+        <button type="submit" value="login">登录</button>
+        <button type="submit" value="register">注册</button>
+      </form>
+      <button type="button" id="history-logout" hidden>退出登录</button>
+      <ul id="history-records"></ul>
+    </section>
     <details id="saved-maps" hidden>
       <summary>我的导图（此浏览器）</summary>
       <ul></ul>
     </details>
     <p>导入 Perspectives 导图文件，继续编辑和导出。</p>
     <div id="map"></div>
+    <details id="history-transcript" hidden><summary>原始发言</summary><ol></ol></details>
   </main>
   <script>
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
+      const query = new URLSearchParams(location.search);
+      const archiveId = query.get('history');
+      const api = PerspectivesHistory.api;
+      const path = PerspectivesHistory.documentPath;
+      const status = document.getElementById('history-status');
+      const login = document.getElementById('history-login');
+      const logout = document.getElementById('history-logout');
+      login.onsubmit = async event => {
+        event.preventDefault();
+        const buttons = [...login.querySelectorAll('button')];
+        buttons.forEach(button => { button.disabled = true; });
+        try {
+          await api('/' + (event.submitter?.value || 'login'), 'POST', Object.fromEntries(new FormData(login)));
+          location.reload();
+        } catch (error) { status.textContent = error.message; }
+        finally { buttons.forEach(button => { button.disabled = false; }); }
+      };
+      logout.onclick = async () => {
+        try { await api('/logout', 'POST'); location.assign('./?account=1'); }
+        catch (error) { status.textContent = error.message; }
+      };
+      let archived;
+      try {
+        const user = await api('/me');
+        status.textContent = '已登录 · ' + user.username;
+        logout.hidden = false;
+        const list = document.getElementById('history-records');
+        for (const record of await api('/documents')) {
+          const row = document.createElement('li');
+          const open = document.createElement('a');
+          open.href = '?history=' + encodeURIComponent(record.id);
+          open.textContent = record.title;
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.textContent = '删除历史';
+          remove.onclick = async () => {
+            if (!confirm('删除这份账号历史？其他导图里指向它的关联将无法打开。')) return;
+            try {
+              await api(path(record.id), 'DELETE');
+              if (record.id === archiveId) location.assign('./?account=1');
+              else row.remove();
+            } catch (error) { status.textContent = error.message; }
+          };
+          row.append(open, ' ', remove);
+          list.append(row);
+        }
+        if (!list.children.length) status.textContent += '。讨论结束后可选择「保存到历史」。';
+        if (archiveId) archived = await api(path(archiveId));
+      } catch (error) {
+        status.textContent = error.message;
+        login.hidden = !logout.hidden;
+        if (archiveId) return;
+      }
       const library = document.getElementById('saved-maps');
       const prefix = 'perspectives.mind-map.v1:';
       try {
@@ -36,10 +103,21 @@
           library.hidden = false;
         }
       } catch { /* Storage is optional in the workspace. */ }
-      PerspectivesMindMap.mount(document.getElementById('map'), {
-        card: {}, claims: new Map(), standalone: true,
-        savedId: new URLSearchParams(location.search).get('discussion'),
-      });
+      try {
+        PerspectivesMindMap.mount(document.getElementById('map'), {
+          card: {}, claims: new Map(), standalone: true, archived,
+          savedId: archiveId || query.get('discussion'), focusNode: query.get('node'),
+        });
+        if (archived) {
+          const transcript = document.getElementById('history-transcript');
+          for (const entry of archived.transcript) {
+            const row = document.createElement('li');
+            row.textContent = (entry.name || '发言') + ' · ' + entry.text;
+            transcript.querySelector('ol').append(row);
+          }
+          transcript.hidden = false;
+        }
+      } catch (error) { status.textContent = error.message; }
     });
   </script>
 </body>

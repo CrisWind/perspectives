@@ -39,3 +39,7 @@
   max-width: 1100px; margin: 2rem auto; padding: 0 1rem;
   font: 16px/1.5 "Microsoft YaHei", sans-serif; color: #352744; background: #faf7fc;
 }
+.history-related { margin: 1rem 0; }
+.history-memory { background: #eee7f5; border: 1px dashed #b8a3c6; padding: .75rem; margin: .5rem 0; border-radius: .7rem; }
+.history-memory a { opacity: .75; margin-right: .7rem; }
+.history-related select, #history-account input { margin: .4rem; max-width: 95%; }

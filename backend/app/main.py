@@ -17,7 +17,7 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from . import engine, evolution, metrics
+from . import engine, evolution, history, metrics
 from .config import Settings
 from .content import CATEGORIES
 from .engine import Busy, Services
@@ -163,6 +163,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
+        if request.url.path.startswith('/api/history'):
+            return JSONResponse({'detail': '请检查填写的内容和长度'}, status_code=422)
         if request.url.path.startswith('/api/model-connections'):
             return JSONResponse({'detail': '模型配置格式无效'}, status_code=422)
         return await request_validation_exception_handler(request, exc)
@@ -206,7 +208,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 for k in [k for k, v in hits.items() if not v or now - v[-1] > 60]:
                     hits.pop(k, None)
         response = await call_next(request)
-        if connection:
+        if connection or path.startswith('/api/history'):
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -545,4 +547,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "recent_evolution": svc.store.evolution_log(10),
                 "top_experiences": svc.store.experiences(None, 5)}
 
+    app.include_router(history.router(svc_of, require_secure))
     return app

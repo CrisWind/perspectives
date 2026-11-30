@@ -148,15 +148,18 @@
     return el;
   }
 
-  function mount(host, { session, card, claims, name, reveal, standalone = false, savedId }) {
+  function mount(host, { session, card, claims, name, reveal, standalone = false, savedId, archived, transcript = [], focusNode }) {
     const key = 'perspectives.mind-map.v1:' + (session?.id || savedId || 'workspace');
     let model = initial(session, card, claims, name);
     let stored = false;
     try {
-      const data = localStorage.getItem(key);
+      const data = !archived && localStorage.getItem(key);
       if (data) { model = validate(JSON.parse(data)); stored = true; }
     } catch { /* A blocked or invalid cache does not prevent editing. */ }
+    if (archived) model = validate(archived.graph);
+    const links = Array.isArray(archived?.graph.links) ? [...archived.graph.links] : [];
     let selected = model.nodes.find(n => n.parent === null).id;
+    if (model.nodes.some(n => n.id === focusNode)) selected = focusNode;
     const undoStack = [], redoStack = [], folded = new Set();
     let zoom = 1;
     let dragged = null;
@@ -216,8 +219,11 @@
       }).setAttribute('aria-label', '移动节点 ' + label);
     }
     const sources = element('div', null, editor);
+    const memory = element('aside', null, host);
+    memory.className = 'history-related';
     const current = () => model.nodes.find(n => n.id === selected);
     function persist() {
+      if (archived) { status.textContent = '有未保存的修改，请点「保存到历史」。'; return; }
       try {
         localStorage.setItem(key, JSON.stringify(model));
         status.textContent = '已保存到此浏览器';
@@ -363,6 +369,12 @@
         element('p', source.text, details);
         if (reveal && claims.get(source.id)?.claim.text === source.text) action(details, '回看发言', () => reveal(source.id));
       }
+      if (session?.id || archived) {
+        PerspectivesHistory.related(memory, session?.id || savedId, selected, links, () => {
+          status.textContent = '关联已修改，请点「保存到历史」。';
+          render(false);
+        });
+      }
     }
     function addNode(parentId) {
       folded.delete(parentId);
@@ -407,6 +419,27 @@
       const point = layout(visibleNodes()).positions.get(root.id);
       viewport.scrollTo(point.x * zoom - 16, Math.max(0, (point.y + height / 2) * zoom - viewport.clientHeight / 2));
     });
+    if (session?.id || archived) {
+      const saveHistory = action(toolbar, '保存到历史', async () => {
+        saveHistory.disabled = true;
+        try {
+          const id = session?.id || savedId;
+          await PerspectivesHistory.api(PerspectivesHistory.documentPath(id), 'PUT', {
+            title: model.nodes.find(n => n.parent === null).text,
+            graph: { ...model, links: links.filter(link => model.nodes.some(node => node.id === link.from)) },
+            transcript: archived?.transcript || transcript,
+          });
+          status.textContent = '已保存到账号的历史讨论。';
+        } catch (error) { status.textContent = error.message + '。请检查登录状态或重试。'; }
+        finally { saveHistory.disabled = false; }
+      });
+      if (!archived) {
+        const historyLink = element('a', '我的讨论 / 登录', toolbar);
+        historyLink.href = './mind-map/?account=1';
+        historyLink.target = '_blank';
+        historyLink.rel = 'noopener';
+      }
+    }
     function download(blob, extension) {
       const url = URL.createObjectURL(blob);
       const link = element('a', null, document.body);
